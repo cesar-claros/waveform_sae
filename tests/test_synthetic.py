@@ -64,6 +64,9 @@ def test_independent_splits_and_exact_null() -> None:
 def test_stress_factors_and_configs() -> None:
     configs = [Experiment.read(f) for f in (ROOT / "configs").glob("*.toml")]
     assert {c for exp in configs for c in exp.study.conditions} == set(CONDITIONS)
+    smoke = Experiment.read(ROOT / "configs/smoke.toml")
+    pilot = Experiment.read(ROOT / "configs/pilot.toml")
+    assert set(smoke.study.seeds).isdisjoint(pilot.study.seeds)
     waves, _ = templates(64)
     cov = calibration(waves, 0)
     baseline = simulate(waves, cov, seed=1, split="test", patients=1, repeats=1, condition="base")
@@ -107,6 +110,49 @@ def test_tiny_run_outputs_and_overwrite_protection(tmp_path: Path) -> None:
     assert result["top1_proposed"] <= 24 and result["top3_proposed"] <= 72
     assert result["top1_hits"] <= result["top3_hits"] <= result["hits"]
     assert result["top1_hits"] <= 12  # only 12 of the 24 bags contain targets
+    hashes = report["input_sha256"]
+    assert (
+        len(
+            {
+                hashes[k]
+                for k in (
+                    "train_null",
+                    "test",
+                    "detector_reference",
+                    "detector_calibration",
+                    "support1",
+                    "support2",
+                )
+            }
+        )
+        == 6
+    )
+    for arm in report["arms"].values():
+        ranked = arm["retrieval"]
+        assert ranked["top3_proposed"] == ranked["sum_top3_proposed"]
+        assert ranked["sum_top1_hits"] <= ranked["sum_top3_hits"] <= ranked["hits"]
+        detector = arm["detector"]
+        assert len(detector["thresholds"]) == arm["foreground_atoms"]
+        assert (
+            detector["calibration_fp_per_minute"]
+            <= detector["config"]["false_positives_per_minute"]
+        )
+        selected = arm["calibrated"]
+        assert selected["proposed"] == sum(map(len, arm["detections"]))
+        assert selected["hits"] == sum(v["hits"] for v in arm["by_family"].values())
+        assert selected["fp_per_minute"] == selected["extra"] / 2
+        assert selected["nuisance_fp_per_minute"] == selected["nuisance_proposals"]
+        assert set(arm["support_probes"]) == {"support1", "support2"}
+        for view in (arm, *arm["support_probes"].values()):
+            metrics = view.get("calibrated", view)
+            for field in ("hits", "extra"):
+                assert sum(path[field] for path in view["by_path"].values()) == metrics[field]
+        assert all(e["focal"] or e["multichannel"] for bag in arm["detections"] for e in bag)
+        curve = arm["precision_recall"]
+        assert [p["hits"] for p in curve] == sorted((p["hits"] for p in curve), reverse=True)
+        fixed = next(p for p in curve if p["factor"] == 1.0)
+        for key in ("precision", "recall", "proposed", "hits", "fp_per_minute"):
+            assert fixed[key] == selected[key]
     with np.load(cell / "dictionaries.npz") as saved:
         assert not np.array_equal(saved["frozen"], saved["learned"])
         np.testing.assert_allclose(np.linalg.norm(saved["learned"], axis=1), 1, atol=1e-5)

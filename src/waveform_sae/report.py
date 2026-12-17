@@ -29,7 +29,7 @@ def overview(rows: list[dict[str, object]]) -> str:
         "",
         "Means and sample standard deviations over matched seeds. A single seed has no spread estimate.",
         "The similarity and recovery columns refer to the foreground bank. Differences are paired by seed.",
-        "The mismatch condition uses a cropped oracle. See each report for absolute levels, lag, sign and decoys.",
+        "Event metrics in the first table use the calibrated detector. The mismatch oracle is cropped.",
         "",
         "| Condition | Seeds | Learned similarity | Minus frozen | Minus null | Recovered fraction | Oracle recall | Learned recall | Learned F1 |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
@@ -49,42 +49,86 @@ def overview(rows: list[dict[str, object]]) -> str:
             values["learned"].append(similarity)
             for control in ("frozen", "null"):
                 values[control].append(similarity - number(arms[control]["fg_similarity"]))
-            values["oracle"].append(number(oracle["recall"]))
-            for name in ("recovered_fraction", "recall", "f1"):
+            values["oracle"].append(number(oracle["calibrated_recall"]))
+            for name in ("recovered_fraction", "calibrated_recall", "calibrated_f1"):
                 values[name].append(number(model[name]))
-        fields = ("learned", "frozen", "null", "recovered_fraction", "oracle", "recall", "f1")
+        fields = (
+            "learned",
+            "frozen",
+            "null",
+            "recovered_fraction",
+            "oracle",
+            "calibrated_recall",
+            "calibrated_f1",
+        )
         lines.append(
             "| "
             + " | ".join([condition, str(len(seeds)), *[_format(values[k]) for k in fields]])
             + " |"
         )
-    lines.extend(
-        [
-            "",
-            "## Ranking at a fixed review budget",
-            "",
-            "Keep at most one or three highest scoring positive candidates per five-second bag.",
-            "These exploratory diagnostics were added after the first smoke test.",
-            "",
-            "| Condition | Arm | All proposals | All precision | Top 1 recall | Top 3 recall | Top 3 precision |",
-            "|---|---|---:|---:|---:|---:|---:|",
-        ]
+
+    def table(title: str, caption: str, fields: dict[str, str]) -> None:
+        lines.extend(
+            [
+                "",
+                f"## {title}",
+                "",
+                caption,
+                "",
+                "| Condition | Arm | " + " | ".join(fields.values()) + " |",
+                "|---|---|" + "---:|" * len(fields),
+            ]
+        )
+        for condition, cells in by_condition.items():
+            for name in next(iter(cells.values())):
+                columns = []
+                for metric in fields:
+                    observations = [cell[name].get(metric) for cell in cells.values()]
+                    columns.append(
+                        _format([float(v) for v in observations if isinstance(v, (int, float))])
+                    )
+                lines.append("| " + " | ".join([condition, name, *columns]) + " |")
+
+    table(
+        "Calibrated event selection",
+        "Each dictionary has its own cutoffs. FP/min counts every extra on the test stream. "
+        "Nuisance FP/min uses only target-free segments. Precision omits seeds with no detections.",
+        {
+            "calibrated_proposed": "Detections",
+            "calibrated_hits": "Hits",
+            "calibrated_precision": "Precision",
+            "calibrated_recall": "Recall",
+            "calibrated_f1": "F1",
+            "calibrated_fp_per_minute": "FP/min",
+            "calibrated_nuisance_fp_per_minute": "Nuisance FP/min",
+        },
     )
-    for condition, cells in by_condition.items():
-        for name in next(iter(cells.values())):
-            columns = []
-            for metric in (
-                "proposed",
-                "precision",
-                "top1_recall",
-                "top3_recall",
-                "top3_precision",
-            ):
-                observations = [cell[name][metric] for cell in cells.values()]
-                columns.append(
-                    _format([float(v) for v in observations if isinstance(v, (int, float))])
-                )
-            lines.append("| " + " | ".join([condition, name, *columns]) + " |")
+    table(
+        "Ranking at a fixed review budget",
+        "Keep up to one or three candidates per five-second bag before thresholding. "
+        "Sum uses the configured number of strongest channel margins.",
+        {
+            "proposed": "All proposals",
+            "precision": "All precision",
+            "top1_recall": "Anchor R@1",
+            "sum_top1_recall": "Sum R@1",
+            "top3_recall": "Anchor R@3",
+            "sum_top3_recall": "Sum R@3",
+            "top3_precision": "Anchor P@3",
+            "sum_top3_precision": "Sum P@3",
+        },
+    )
+    if "base" in by_condition:
+        table(
+            "Focal support probes",
+            "Base models and thresholds stay fixed. The same test backgrounds are used for each support.",
+            {
+                "support1_precision": "One channel P",
+                "support1_recall": "One channel R",
+                "support2_precision": "Two channels P",
+                "support2_recall": "Two channels R",
+            },
+        )
     return "\n".join(lines) + "\n"
 
 

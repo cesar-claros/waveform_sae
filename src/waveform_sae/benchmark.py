@@ -7,7 +7,7 @@ import logging
 import platform
 import time
 import tomllib
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -15,11 +15,22 @@ import scipy
 import torch
 from torch import Tensor
 
+from .evaluation import evaluate, scan
 from .losses import LossConfig
 from .model import ModelConfig, WaveformSAE
-from .recovery import Match, detect, recovery, retrieval
+from .recovery import Match, recovery
 from .report import overview
-from .synthetic import CONDITIONS, FAMILIES, Array, Simulation, calibration, simulate, templates
+from .selection import DetectionConfig, calibrate
+from .synthetic import (
+    CONDITIONS,
+    FAMILIES,
+    Array,
+    Simulation,
+    calibration,
+    nuisance_windows,
+    simulate,
+    templates,
+)
 from .train import FitConfig, fit, initialize
 
 LOG = logging.getLogger(__name__)
@@ -58,18 +69,22 @@ class Experiment:
     loss: LossConfig
     fit: FitConfig
     study: Study
+    detection: DetectionConfig = DetectionConfig()
 
     @classmethod
     def read(cls, path: Path) -> "Experiment":
         """Read a TOML file and reject unknown parameters."""
         parsed = tomllib.loads(path.read_text())
-        if set(parsed) != {"model", "loss", "fit", "study"}:
-            raise ValueError("Expected [model], [loss], [fit] and [study] sections")
+        if set(parsed) - {"detection"} != {"model", "loss", "fit", "study"}:
+            raise ValueError(
+                "Expected [model], [loss], [fit] and [study] with optional [detection]"
+            )
         cfg = cls(
             ModelConfig(**parsed["model"]),
             LossConfig(**parsed["loss"]),
             FitConfig(**parsed["fit"]),
             Study(**parsed["study"]),
+            DetectionConfig(**parsed.get("detection", {})),
         )
         if cfg.model.foreground < len(FAMILIES) or cfg.model.length not in (64, 125, 160):
             raise ValueError("Use >=4 foreground atoms and length 64, 125 or 160")
@@ -131,24 +146,18 @@ def _table(matches: list[Match], floor: list[Match]) -> dict[str, object]:
     }
 
 
-@torch.no_grad()
-def _measure(
-    model: WaveformSAE, test: Simulation, matches: list[Match], batch_size: int
-) -> dict[str, float | int | None]:
-    proposals = []
-    # Only observed signals enter the scan. No held-out mark or planted channel is supplied.
-    for x in test.data.signal.split(batch_size):
-        code = model(x.to(model.atoms.device))
-        proposals.extend(detect(code, model.config.left))
-    # The positive-margin rule can propose many events in a five-second record.
-    # Compare identical review budgets without consulting the number of true events.
-    metrics = retrieval(test.truth, proposals, matches)
-    for limit in (1, 3):
-        ranked = [bag[:limit] for bag in proposals]
-        limited = retrieval(test.truth, ranked, matches)
-        for key in ("proposed", "hits", "recall", "precision", "f1"):
-            metrics[f"top{limit}_{key}"] = limited[key]
-    return metrics
+def _oracles(
+    config: ModelConfig, initial: Tensor, waves: Array, condition: str
+) -> dict[str, WaveformSAE]:
+    """Keep the same reference bank when removing distractor foreground slots."""
+    rows = _oracle(initial, waves)
+    name = "oracle_crop" if condition == "long_mismatch" else "oracle"
+    models = {name: WaveformSAE(config, rows)}
+    if config.foreground > len(waves):
+        strict = torch.cat((rows[: len(waves)], rows[config.foreground :]))
+        smaller = replace(config, foreground=len(waves), atoms=len(strict))
+        models[f"{name}_strict"] = WaveformSAE(smaller, strict)
+    return models
 
 
 def run_cell(
@@ -165,6 +174,13 @@ def run_cell(
     cov = calibration(waves, seed)
     train = _simulate(exp, seed, condition, "train", waves, cov)
     test = _simulate(exp, seed, condition, "test", waves, cov)
+    probes = {
+        name: _simulate(exp, seed, name, "test", waves, cov)
+        for name in ("support1", "support2")
+        if condition == "base"
+    }
+    reference = nuisance_windows(seed, exp.detection.reference_windows, "reference")
+    calibration_data = nuisance_windows(seed, exp.detection.calibration_windows, "calibration")
     initial, draws = initialize(train.null, exp.model, seed)
     _json(folder / "initial_draws.json", draws)
     for split, dataset in (("train", train), ("test", test)):
@@ -172,9 +188,7 @@ def run_cell(
     log: dict[str, object] = {}
     models = {
         "frozen": WaveformSAE(exp.model, initial),
-        "oracle_crop" if condition == "long_mismatch" else "oracle": WaveformSAE(
-            exp.model, _oracle(initial, waves)
-        ),
+        **_oracles(exp.model, initial, waves, condition),
     }
     # Both fits see the same initial snippets drawn from the target-free training copy.
     for arm in ["null", "learned", "shape_only"] if exp.study.shape_only else ["null", "learned"]:
@@ -189,18 +203,37 @@ def run_cell(
         folder / "dictionaries.npz", targets=waves, decoys=decoys, calibration=cov, **dictionaries
     )
     fg = exp.model.foreground
+    # Match the strict oracle to the same number of null slots in each bank.
+    null = dictionaries["null"]
     floors = {
-        bank: recovery(waves, decoys, dictionaries["null"][:stop])
-        for bank, stop in (("foreground", fg), ("all", exp.model.atoms))
+        size: (
+            recovery(waves, decoys, null[:size]),
+            recovery(waves, decoys, np.concatenate((null[:size], null[fg:]))),
+        )
+        for size in {fg, len(waves)}
     }
     reports: dict[str, object] = {}
     rows: list[dict[str, object]] = []
     for name, atoms in dictionaries.items():
-        foreground = recovery(waves, decoys, atoms[:fg])
-        fg_report = _table(foreground, floors["foreground"])
-        all_report = _table(recovery(waves, decoys, atoms), floors["all"])
-        metrics = _measure(models[name].to(device).eval(), test, foreground, exp.fit.batch_size)
-        reports[name] = {"foreground": fg_report, "all": all_report, "retrieval": metrics}
+        model = models[name].to(device).eval()
+        size = model.config.foreground
+        detector = calibrate(
+            scan(model, reference, exp.fit.batch_size),
+            scan(model, calibration_data, exp.fit.batch_size),
+            size,
+            exp.detection,
+        )
+        foreground = recovery(waves, decoys, atoms[:size])
+        fg_floor, all_floor = floors[size]
+        fg_report = _table(foreground, fg_floor)
+        all_report = _table(recovery(waves, decoys, atoms), all_floor)
+        details, metrics = evaluate(model, test, foreground, detector, exp.fit.batch_size, probes)
+        reports[name] = {
+            "foreground_atoms": size,
+            "foreground": fg_report,
+            "all": all_report,
+            **details,
+        }
         rows.append(
             {
                 "seed": seed,
@@ -218,6 +251,9 @@ def run_cell(
             ("train", train.data.signal),
             ("train_null", train.null.signal),
             ("test", test.data.signal),
+            ("detector_reference", reference),
+            ("detector_calibration", calibration_data),
+            *((name, probe.data.signal) for name, probe in probes.items()),
             ("masks", train.data.channels),
             ("strata", train.data.stratum),
             ("groups", train.data.patient),

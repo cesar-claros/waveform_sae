@@ -2,7 +2,7 @@
 
 Waveform SAE learns a dictionary of temporal waveforms shared across EEG channels. Each occurrence has its own signed channel coefficients. This Stage I package includes the sparse encoder, tied decoder, training losses and a synthetic benchmark with known waveform identities and locations. It runs independently of any clinical dataset.
 
-The [first CPU smoke test](docs/CPU%20Smoke%20Test.md) documents the small local run, its controls and the added ranking diagnostic.
+The [first CPU smoke test](docs/CPU%20Smoke%20Test.md) documents the original high proposal count. [Calibrated event selection](docs/Calibrated%20Event%20Selection.md) describes the detector, the matched ranking comparison and the follow-up smoke results.
 
 The first question is whether a known waveform can be located. The second is whether weakly supervised training finds it in a new group. Report the two answers separately.
 
@@ -21,7 +21,7 @@ For the pilot and follow-up studies select the device explicitly. Run the pilot 
 ~~~bash
 export PYTHONPATH="$PWD/src"
 python -m waveform_sae.benchmark --config configs/pilot.toml --output artifacts/pilot-001 --device cuda
-python -m waveform_sae.report artifacts/pilot-001/base/seed-0 artifacts/pilot-001/base-0.png
+python -m waveform_sae.report artifacts/pilot-001/base/seed-11 artifacts/pilot-001/base-11.png
 ~~~
 
 The figure command uses optional Matplotlib. It needs no checkpoint loading, live display or EEG files. It shows the four targets together with their sign- and lag-aligned learned, frozen and null matches.
@@ -38,7 +38,7 @@ python -m waveform_sae.benchmark --config configs/long.toml --output artifacts/l
 | stress | 64 | 32 | 32 / 16 | 20 | 3 | 14 interventions, 42 paired fits per trained arm |
 | long | 125 | 32 | 32 / 16 | 20 | 3 | Longer shapes, burst and delay challenges |
 
-The intervention cells within a seed deliberately share random inputs. Use paired comparisons against that seed's base. All arms use the same input budgets within a cell. The runner retrains on each condition to test recovery under that condition. Generalization of one fixed base dictionary to changed conditions would be a different experiment.
+The smoke run uses seed 0. Pilot, stress and long runs use seeds 11, 12 and 13. Conditions within a seed share random inputs for paired comparisons. Each configured condition retrains the models. Each base run also tests one- and two-channel signals on the same backgrounds with the base models and detector thresholds frozen. These probes isolate changes in support without retraining.
 
 ## Model contract
 
@@ -78,6 +78,7 @@ The background has expected unit variance, power proportional to 1/f from 1 to 3
 | Arm | What it establishes |
 |---|---|
 | `oracle` | First four foreground slots contain the known shapes. Test selection, suppression and timing |
+| `oracle_strict` | Remove extra foreground slots while retaining the same references. Runs when the foreground bank has more than four slots |
 | `frozen` | Unchanged starting dictionary. Quantify chance alignment and the contribution of initial snippets |
 | `null` | Fit on paired target-free training data, retaining the labels, masks, nuisance activity and random schedule. Estimate the search floor |
 | `learned` | Train on the same backgrounds plus targets. Compare with both controls |
@@ -93,7 +94,11 @@ The stress configuration varies polarity, support of 1/2/4/8 channels, a nearby 
 
 For blind event retrieval, each channel supplies positive local margin peaks. Group peaks of the same atom within five samples of a fixed anchor, keeping the strongest per channel. Suppress repeat anchors of that atom less than 25 samples apart. Synthetic timing evaluation keeps separate atom identities before any clinical review-list merging. Correct predicted centers by subtracting the matched lag. Assignment maximizes the number of family-compatible, one-to-one hits within 12 samples, then minimizes total timing error. All unmatched predictions count as extras, including nuisance detections. An unmatched true event counts as a miss. A mean channel Jaccard and a timing error are conditional on matches. Undefined metrics are null.
 
-A second set of metrics keeps at most one or three positive proposals **per five-second bag** in descending margin order, including nuisance bags. These are exploratory diagnostics added after observing the high proposal count in the first smoke run. Their denominators include all planted events. The top-one budget can recover at most one member of a repeated train. These synthetic budgets do not define a clinical operating point. Compare the same budget across all arms.
+[selection.py](src/waveform_sae/selection.py) fits two thresholds per atom on independent target-free simulations. Each group may pass on its strongest channel or on the sum of up to three distinct channel margins with at least two contributing channels. Count a group once and allow empty segments. The default calibration target is one false detection per minute across the dictionary. Check the measured test rate separately.
+
+In `report.json`, inspect `arms.<name>.calibrated` for the fixed operating point and `detector.thresholds` for the per-atom cutoffs. The `detections` records retain time, atom, support, scores and paths. Inspect `by_family`, `by_path`, `support_probes` and the sampled `precision_recall` curve. A factor of 1 uses the frozen cutoff. Other points are descriptive.
+
+The `retrieval` block retains all original positive proposals and compares the strongest margin (`top1_*`, `top3_*`) with summed margins (`sum_top1_*`, `sum_top3_*`). Both rankings keep up to one or three groups per five-second segment before calibration. A one-candidate budget can recover at most one member of a repeated train.
 
 Inspect the following in order.
 
@@ -113,4 +118,4 @@ mypy src tests
 python -m pytest -q
 ~~~
 
-Run the numerical checks on the HPC. The tests include direct coefficient enumeration, the dense decoder identity, gradient checks, order and polarity, masked and chunked inference, exact null subtraction, recovery lag and assignment direction, and a tiny end-to-end experiment. Use explicit paths under `artifacts/` for all saved runs.
+Run the numerical checks on the HPC. The tests cover the model, signed assignment, ranking, joint thresholds, empty windows, split independence, invariance to held-out labels, and a tiny end-to-end experiment. Use explicit paths under `artifacts/` for all saved runs.

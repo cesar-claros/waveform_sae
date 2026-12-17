@@ -19,10 +19,17 @@ lr = 0.001
 revive = true
 
 [study]
-seeds = [0, 1, 2]
+seeds = [11, 12, 13]
 conditions = ["base"]
 train_patients = 32
 test_patients = 16
 repeats = 1
 level = 8.0
 shape_only = true
+
+[detection]
+top_channels = 3
+reference_windows = 120
+calibration_windows = 360
+reference_quantile = 0.90
+false_positives_per_minute = 1.0

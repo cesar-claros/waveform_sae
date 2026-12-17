@@ -1,6 +1,7 @@
 """Weak interval bags with paired target-free backgrounds and hidden event truth."""
 
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 import torch
@@ -144,6 +145,42 @@ def _field(patient: int, stratum: int, rng: np.random.Generator) -> NDArray[np.i
     return rng.permutation(CHANNELS)
 
 
+def _background(rng: np.random.Generator) -> tuple[Array, int]:
+    sources = _noise(rng, CHANNELS + 1)
+    signal = np.sqrt(1 - SHARED) * sources[1:] + np.sqrt(SHARED) * sources[:1]
+    return signal, int(rng.integers(557, 693))
+
+
+def _interference(
+    signal: Array, role: int, center: int, support: NDArray[np.int64], rng: np.random.Generator
+) -> None:
+    if role == 3:
+        signal[support] += 9 * np.exp(-0.5 * ((np.arange(SAMPLES) - center) / 34) ** 2)
+    elif role == 4:
+        signal[support, center - 45 : center + 45] += (
+            10 * _noise(rng, len(support))[:, :90] * np.hanning(90)
+        )
+
+
+def nuisance_windows(seed: int, count: int, split: Literal["reference", "calibration"]) -> Tensor:
+    """Draw independent five-second negatives with the same nuisance types as the test bags.
+
+    Each split has its own RNG namespace. No target, label, weak mark or fitted dictionary
+    enters this generator. The three nuisance types are equiprobable per window.
+    """
+    streams = {"reference": 303, "calibration": 404}
+    if count < 1 or split not in streams:
+        raise ValueError("Use a positive window count and a known detector split")
+    signals = np.empty((count, CHANNELS, SAMPLES), np.float32)
+    for i in range(count):
+        rng = np.random.default_rng([seed, streams[split], i])
+        role = int(rng.integers(3, len(STRATA)))
+        signal, center = _background(rng)
+        _interference(signal, role, center, _field(i, role, rng)[:6], rng)
+        signals[i] = signal
+    return torch.from_numpy(signals)
+
+
 def _inject(signal: Array, wave: Array, event: Event) -> None:
     for c, gain, lag in zip(event.channels, event.gains, event.delays, strict=True):
         start = event.time - (len(wave) - 1) // 2 + lag
@@ -206,14 +243,11 @@ def simulate(
     ids = np.arange(n) // (repeats * len(STRATA))
     labels = np.arange(n) % len(STRATA)
     truth: list[list[Event]] = []
-    t = np.arange(SAMPLES)
     for i in range(n):
         patient, role = int(ids[i]), int(labels[i])
         # Removing a target never changes any random draw.
         rng = np.random.default_rng([seed, 101 if split == "train" else 202, i])
-        sources = _noise(rng, CHANNELS + 1)
-        signal = np.sqrt(1 - SHARED) * sources[1:] + np.sqrt(SHARED) * sources[:1]
-        center = int(rng.integers(557, 693))
+        signal, center = _background(rng)
         family = (patient * repeats + i // len(STRATA) % repeats + role) % 4
         order = _field(patient, role, rng)
         signs = rng.choice([-1.0, 1.0], CHANNELS)
@@ -263,14 +297,10 @@ def simulate(
                 at = center + (82 if center < 625 else -82)
                 burst = _noise(rng, width)[:, :70] * np.hanning(70) * 9
                 signal[support, at - 35 : at + 35] += burst
-        elif role == 3:
-            signal[support] += 9 * np.exp(-0.5 * ((t - center) / 34) ** 2)
-        elif role == 4:
-            signal[support, center - 45 : center + 45] += (
-                10 * _noise(rng, width)[:, :90] * np.hanning(90)
-            )
         else:
-            mask[i] = True
+            _interference(signal, role, center, support, rng)
+            if role == 5:
+                mask[i] = True
         null[i] = signal
         for event in events:
             _inject(signal, waves[event.family], event)
