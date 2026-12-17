@@ -2,7 +2,7 @@
 
 Waveform SAE learns a dictionary of temporal waveforms shared across EEG channels. Each occurrence has its own signed channel coefficients. This Stage I package includes the sparse encoder, tied decoder, training losses and a synthetic benchmark with known waveform identities and locations. It runs independently of any clinical dataset.
 
-The [first CPU smoke test](docs/CPU%20Smoke%20Test.md) documents the original high proposal count. [Calibrated event selection](docs/Calibrated%20Event%20Selection.md) describes the detector, the matched ranking comparison and the follow-up smoke results.
+The [first CPU smoke test](docs/CPU%20Smoke%20Test.md) documents the original high proposal count. [Calibrated event selection](docs/Calibrated%20Event%20Selection.md) describes the detector, the matched ranking comparison and the follow-up smoke results. The [three-seed pilot](docs/Synthetic%20Pilot.md) compares both oracles, the learned dictionary and the controls on fresh simulations.
 
 The first question is whether a known waveform can be located. The second is whether weakly supervised training finds it in a new group. Report the two answers separately.
 
