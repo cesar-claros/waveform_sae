@@ -1,0 +1,28 @@
+[model]
+length = 64
+atoms = 32
+foreground = 16
+threshold = 0.60
+rms_floor = 0.10
+
+[loss]
+beta = 0.10
+gamma = 0.05
+margin = 0.05
+temperature = 0.03
+diversity_limit = 0.90
+
+[fit]
+epochs = 20
+batch_size = 32
+lr = 0.001
+revive = true
+
+[study]
+seeds = [0, 1, 2]
+conditions = ["polarity", "support1", "support2", "support4", "support8", "near_burst", "close", "simultaneous", "delay4", "delay8", "delay16", "jitter", "weak", "long_mismatch"]
+train_patients = 32
+test_patients = 16
+repeats = 1
+level = 8.0
+shape_only = false

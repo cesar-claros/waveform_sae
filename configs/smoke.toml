@@ -1,0 +1,28 @@
+[model]
+length = 64
+atoms = 8
+foreground = 4
+threshold = 0.60
+rms_floor = 0.10
+
+[loss]
+beta = 0.10
+gamma = 0.05
+margin = 0.05
+temperature = 0.03
+diversity_limit = 0.90
+
+[fit]
+epochs = 2
+batch_size = 8
+lr = 0.001
+revive = true
+
+[study]
+seeds = [0]
+conditions = ["base"]
+train_patients = 4
+test_patients = 4
+repeats = 1
+level = 8.0
+shape_only = false
