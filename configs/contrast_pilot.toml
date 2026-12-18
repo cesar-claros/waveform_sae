@@ -1,0 +1,39 @@
+[model]
+length = 64
+atoms = 32
+foreground = 16
+threshold = 0.60
+rms_floor = 0.10
+
+[loss]
+beta = 0.10
+gamma = 0.05
+margin = 0.05
+temperature = 0.03
+diversity_limit = 0.90
+
+[fit]
+epochs = 20
+batch_size = 32
+lr = 0.001
+revive = true
+
+[study]
+seeds = [21, 22, 23]
+conditions = ["base"]
+train_patients = 32
+test_patients = 16
+repeats = 1
+level = 8.0
+shape_only = false
+
+[detection]
+top_channels = 3
+reference_windows = 120
+calibration_windows = 360
+reference_quantile = 0.90
+false_positives_per_minute = 1.0
+
+[contrast]
+pool_temperature = 0.03
+max_channels = 3

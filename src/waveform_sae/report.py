@@ -89,6 +89,19 @@ def overview(rows: list[dict[str, object]]) -> str:
                     )
                 lines.append("| " + " | ".join([condition, name, *columns]) + " |")
 
+    if any(row["arm"] == "B" for row in rows):
+        table(
+            "Matched objective comparisons",
+            "A is listed as learned. Each B-E row uses its own target-free control. "
+            "Excess is foreground similarity minus that control. The placement probe "
+            "varies channel polarity and central timing, including both annotation edges.",
+            {
+                "fg_similarity": "Similarity",
+                "fg_excess": "Excess",
+                "recovered_fraction": "Recovered fraction",
+                "signed_placement_recall": "Signed placement recall",
+            },
+        )
     table(
         "Calibrated event selection",
         "Each dictionary has its own cutoffs. FP/min counts every extra on the test stream. "

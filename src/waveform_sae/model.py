@@ -84,6 +84,13 @@ class WaveformSAE(nn.Module):
 
     def forward(self, x: Tensor, sample_mask: Tensor | None = None) -> Encoding:
         """Encode complete, finite patches of (B,C,T). Mask True means a retained sample."""
+        code, _ = self.encode_with_correlations(x, sample_mask)
+        return code
+
+    def encode_with_correlations(
+        self, x: Tensor, sample_mask: Tensor | None = None
+    ) -> tuple[Encoding, Tensor]:
+        """Also return pre-competition correlations (B,C,K,N) for soft training objectives."""
         cfg = self.config
         if x.ndim != 3 or x.shape[-1] < cfg.length or x.dtype != self.atoms.dtype:
             raise ValueError("Expected (B,C,T) with T >= length, matching the model dtype")
@@ -113,7 +120,7 @@ class WaveformSAE(nn.Module):
             * self.atoms.sum(-1)[None, None, :, None]
         )
         rho = (dots / scale.unsqueeze(2)).masked_fill(~valid.unsqueeze(2), 0)
-        return self._compete(rho, scale, energy, valid)
+        return self._compete(rho, scale, energy, valid), rho
 
     def _compete(self, rho: Tensor, scale: Tensor, energy: Tensor, valid: Tensor) -> Encoding:
         cfg = self.config

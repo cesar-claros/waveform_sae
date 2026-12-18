@@ -227,10 +227,13 @@ def simulate(
     repeats: int,
     condition: str,
     level: float = 8.0,
+    placement_probe: bool = False,
 ) -> Simulation:
     """Generate disjoint patient groups, paired nulls and target locations kept out of training."""
     if split not in ("train", "test") or condition not in CONDITIONS:
         raise ValueError("Invalid simulation split or condition")
+    if placement_probe and (split != "test" or condition != "base"):
+        raise ValueError("The signed placement probe is reserved for the base test split")
     if patients < 1 or repeats < 1 or not np.isfinite(level) or level <= 0:
         raise ValueError("Invalid group counts or signal level")
     n = patients * repeats * len(STRATA)
@@ -251,13 +254,18 @@ def simulate(
         family = (patient * repeats + i // len(STRATA) % repeats + role) % 4
         order = _field(patient, role, rng)
         signs = rng.choice([-1.0, 1.0], CHANNELS)
-        if condition != "polarity":
+        if condition != "polarity" and not placement_probe:
             signs.fill(1.0)
         width = target_width if role < 3 else 6
         support = order[:width]
         mask[i, support[: max(1, width // 2)]] = True
         events: list[Event] = []
         if role < 3:
+            if placement_probe:
+                # Preserve the background. Force both edges and sample the full second.
+                draw = np.random.default_rng([seed, 505, i])
+                offset = (0, RATE - 1)[i] if i < 2 else int(draw.integers(RATE))
+                center = MARK_START + offset
             period = 280
             times = [center] if role == 0 else [center - period, center, center + period]
             if condition == "jitter" and role:

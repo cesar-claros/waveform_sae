@@ -4,7 +4,24 @@ Waveform SAE learns a dictionary of temporal waveforms shared across EEG channel
 
 The [first CPU smoke test](docs/CPU%20Smoke%20Test.md) documents the original high proposal count. [Calibrated event selection](docs/Calibrated%20Event%20Selection.md) describes the detector, the matched ranking comparison and the follow-up smoke results. The [three-seed pilot](docs/Synthetic%20Pilot.md) compares both oracles, the learned dictionary and the controls on fresh simulations.
 
+The [A–E comparison](docs/Contrastive%20Objectives.md) tests four alternative objectives against the original SAE. Matching channels and ranking paired bags balanced the gradients. Synchronized pooling improved training alignment. Every method still missed the waveform recovery criterion in all 12 family and seed combinations.
+
 The first question is whether a known waveform can be located. The second is whether weakly supervised training finds it in a new group. Report the two answers separately.
+
+## Reproduce the comparison on CPU
+
+Run from the repository root in an environment with the project and development dependencies. The final step uses the optional `figures` extra. Choose fresh output paths and proceed only after each check passes.
+
+~~~bash
+export PYTHONPATH="$PWD/src"
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+python -m pytest -q
+python -m waveform_sae.benchmark --config configs/contrast_smoke.toml --output artifacts/contrast-smoke-001 --device cpu --threads 1
+python -m waveform_sae.benchmark --config configs/contrast_pilot.toml --output artifacts/contrast-pilot-001 --device cpu --threads 1 --workers 3
+python scripts/plot_contrast.py artifacts/contrast-pilot-001 artifacts/contrast-figures-001
+~~~
+
+An optional `[contrast]` section enables [paired training](src/waveform_sae/contrast.py) for the balanced synthetic base condition. Each arm has a target-free fit with the same objective. The [diagnostics](src/waveform_sae/diagnostics.py) use the known event centers after fitting. Look for `diagnostics.json` and `signed_placement_events.json` in each seed folder. The [plotter](scripts/plot_contrast.py) accepts `--arm B`, `C`, `D` or `E` (default) to choose which waveforms to align with A and the planted targets.
 
 ## Cluster quick start
 
@@ -35,6 +52,8 @@ python -m waveform_sae.benchmark --config configs/long.toml --output artifacts/l
 |---|---:|---:|---:|---:|---:|---|
 | smoke | 64 | 8 | 4 / 4 | 2 | 1 | Wiring and artifact checks |
 | pilot | 64 | 32 | 32 / 16 | 20 | 3 | Base, including the bag-loss ablation |
+| contrast_smoke | 64 | 8 | 4 / 4 | 2 | 1 | A–E wiring and paired controls, seed 0 |
+| contrast_pilot | 64 | 32 | 32 / 16 | 20 | 3 | A–E comparison on seeds 21, 22 and 23 |
 | stress | 64 | 32 | 32 / 16 | 20 | 3 | 14 interventions, 42 paired fits per trained arm |
 | long | 125 | 32 | 32 / 16 | 20 | 3 | Longer shapes, burst and delay challenges |
 
@@ -81,7 +100,9 @@ The background has expected unit variance, power proportional to 1/f from 1 to 3
 | `oracle_strict` | Remove extra foreground slots while retaining the same references. Runs when the foreground bank has more than four slots |
 | `frozen` | Unchanged starting dictionary. Quantify chance alignment and the contribution of initial snippets |
 | `null` | Fit on paired target-free training data, retaining the labels, masks, nuisance activity and random schedule. Estimate the search floor |
-| `learned` | Train on the same backgrounds plus targets. Compare with both controls |
+| `learned` | Baseline A. Train the original SAE on the same backgrounds plus targets |
+| `B`, `C`, `D`, `E` | Rank positive and negative bags with hard selection, soft selection, synchronized channels or separate reference training |
+| `B_null` through `E_null` | Train each corresponding method on its own paired target-free input |
 | `shape_only` | Pilot only. Turn off the bag loss while retaining the same marked exposure, initialization and diversity penalty |
 
 For a deliberately conservative paired start, sample initial patches from the **target-free training copy** for both learned and null fits. The simulator supplies this copy. It is unavailable in clinical recordings. Revival uses each arm's own training data. Training and test streams and calibration are independent. All dictionaries are scored against the same held-out signals with targets.
@@ -90,7 +111,7 @@ The stress configuration varies polarity, support of 1/2/4/8 channels, a nearby 
 
 ## Reading a completed run
 
-[recovery.py](src/waveform_sae/recovery.py) assigns distinct atoms to planted shapes by maximum total absolute correlation over zero-filled shifts of at most L//4. Shifted overlaps are never renormalized. A provisional flag requires similarity at least 0.80 and excess of at least 0.20 over the same seed's trained null, using the same bank and search space. If the null exceeds 0.80 this flag can be impossible even for a perfect match. Inspect the absolute scores, closest unplanted decoys and the frozen start. The full-objective trained null is the common yardstick, including for the ablation.
+[recovery.py](src/waveform_sae/recovery.py) assigns distinct atoms to planted shapes by maximum total absolute correlation over zero-filled shifts of at most L//4. Shifted overlaps are never renormalized. A provisional flag requires similarity at least 0.80 and excess of at least 0.20 over the same seed's trained null, using the same bank and search space. If the null exceeds 0.80 this flag can be impossible even for a perfect match. Inspect the absolute scores, closest unplanted decoys and the frozen start. Baseline A and the original `shape_only` ablation use `null`. Each paired experiment records its own comparator in `arms.<name>.control`.
 
 For blind event retrieval, each channel supplies positive local margin peaks. Group peaks of the same atom within five samples of a fixed anchor, keeping the strongest per channel. Suppress repeat anchors of that atom less than 25 samples apart. Synthetic timing evaluation keeps separate atom identities before any clinical review-list merging. Correct predicted centers by subtracting the matched lag. Assignment maximizes the number of family-compatible, one-to-one hits within 12 samples, then minimizes total timing error. All unmatched predictions count as extras, including nuisance detections. An unmatched true event counts as a miss. A mean channel Jaccard and a timing error are conditional on matches. Undefined metrics are null.
 
@@ -118,4 +139,4 @@ mypy src tests
 python -m pytest -q
 ~~~
 
-Run the numerical checks on the HPC. The tests cover the model, signed assignment, ranking, joint thresholds, empty windows, split independence, invariance to held-out labels, and a tiny end-to-end experiment. Use explicit paths under `artifacts/` for all saved runs.
+The synthetic checks work on CPU. The tests cover the model, signed assignment, ranking, joint thresholds, empty windows, split independence, invariance to held-out labels, matched training, pooling gradients, frozen references and tiny end-to-end experiments. Use explicit paths under `artifacts/` for all saved runs.
